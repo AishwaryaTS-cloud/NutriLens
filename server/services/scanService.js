@@ -18,7 +18,7 @@ const GEMINI_HTTP = {
   GEMINI_AUTH: [503, 'GEMINI_UNAVAILABLE', `Label reading is not available right now.${MANUAL}`],
   GEMINI_MODEL: [503, 'GEMINI_UNAVAILABLE', `Label reading is not available right now.${MANUAL}`],
   GEMINI_UNAVAILABLE: [503, 'GEMINI_UNAVAILABLE', `Label reading is not available right now. Please try again shortly.${MANUAL}`],
-  GEMINI_TIMEOUT: [504, 'GEMINI_TIMEOUT', `Reading the label took too long. Please try again.${MANUAL}`],
+  GEMINI_TIMEOUT: [504, 'GEMINI_TIMEOUT', `Reading the label took too long. Please try again, or retake the photo closer and in good light so the label fills the frame.${MANUAL}`],
   GEMINI_BLOCKED: [422, 'GEMINI_BLOCKED', `NutriLens could not process this image. Try a different photo.${MANUAL}`],
   GEMINI_BAD_RESPONSE: [502, 'GEMINI_BAD_RESPONSE', `The label reading could not be used. Please try again.${MANUAL}`],
 };
@@ -93,15 +93,17 @@ export function createScanService({ extractor, explainer, scanRepository, profil
       if (!actualType) throw new HttpError(415, 'UNSUPPORTED_FILE_TYPE', 'This file is not a JPG, PNG or WebP image.');
       if (actualType !== declaredType) throw new HttpError(415, 'FILE_TYPE_MISMATCH', 'The file contents do not match its type. Choose a JPG, PNG or WebP image.');
       const startedAt = Date.now();
+      let prepMs;
       try {
         const prepared = await prepare(buffer);
+        prepMs = Date.now() - startedAt;
         const extraction = await extractor({ buffer: prepared.buffer, mimeType: prepared.mimeType });
-        // Outcome only: never the image, file name or extracted text.
-        logger?.info('label extracted', { status: extraction.status, ms: Date.now() - startedAt });
+        // Outcome and timings only: never the image, file name or extracted text.
+        logger?.info('label extracted', { status: extraction.status, ms: Date.now() - startedAt, prepMs, imageBytes: prepared.buffer.length, enhanced: prepared.enhanced === true });
         return { ...extraction, image: { width: prepared.width, height: prepared.height } };
       } catch (err) {
         const httpError = toHttpError(err);
-        logger?.warn('label extraction failed', { code: httpError.code, status: httpError.status, ms: Date.now() - startedAt });
+        logger?.warn('label extraction failed', { code: httpError.code, status: httpError.status, ms: Date.now() - startedAt, prepMs });
         throw httpError;
       }
     },

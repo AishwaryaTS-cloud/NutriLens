@@ -54,17 +54,22 @@ ACCURACY RULES
 - foodTypeMark: "veg" for the green-dot vegetarian mark, "non_veg" for the brown/red-dot non-vegetarian mark, "vegan" for a vegan logo, otherwise null.
 - If the label is in another language, transcribe numbers as printed and report text in English only when it is printed in English; do not translate ingredients you cannot read.
 - If the image is not a food product label, set isFoodLabel to false and leave everything else null/empty.
+- REAL-WORLD PHOTOS: the picture may be a phone photo taken from a normal distance, not a cropped label. Other objects, shelves, hands, tables or other products may fill most of the frame: first find the printed panels (nutrition table, ingredient list, allergen statement, product name and brand) and read only those. If several products are visible, read the one that is most in focus and nearest the centre, and say so in readability.notes.
+- Text can be tilted, rotated by 90 or 180 degrees, upside down, or printed on a curved, wrinkled or glossy pack, and a nutrition table may be skewed or not a clean rectangle. Read each piece of text in its own orientation, and follow each row of the table across to its own value and column.
+- Glare, shadows, folds and uneven light can hide digits. If any digit of a value is hidden or unclear, that value is unreadable: use null and list the field in uncertainFields. Never complete a value from what is typical for that product.
+- The panels may be on different sides of the pack. Use what is visible, leave a field null when its panel is not in the photo, and mention this in readability.notes.
 - readability: imageQuality good/fair/poor; unreadableFields and uncertainFields list the field names you could not read or are unsure about (for example "per100g.sodium", "ingredients", "servingSize"); notes: short remarks about rotation, blur, glare, partial visibility or curved packaging.`;
 
 /**
  * Sends the image to Gemini Vision and returns the normalised extraction.
  * The model's answer is treated as untrusted: it is validated and normalised before use.
  */
-export async function extractLabel({ client, buffer, mimeType }) {
+export async function extractLabel({ client, buffer, mimeType, thinkingLevel }) {
   const raw = await client.generateJson({
     systemInstruction: EXTRACTION_SYSTEM_PROMPT,
     parts: [{ inlineData: { mimeType, data: buffer.toString('base64') } }, { text: 'Extract the label information from this image as JSON.' }],
     schema: EXTRACTION_SCHEMA,
+    thinkingLevel,
   });
   if (typeof raw !== 'object' || raw === null || typeof raw.nutrition !== 'object' || raw.nutrition === null) {
     throw new GeminiError('GEMINI_BAD_RESPONSE', 'Gemini returned JSON in an unexpected shape.');

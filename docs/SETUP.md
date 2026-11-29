@@ -59,6 +59,12 @@ TEST_MONGODB_URI=mongodb://127.0.0.1:27018/nutrilens_test npm test -w server
   availability and free-tier limits in AI Studio and change it if needed.
 - Other settings: `MAX_UPLOAD_MB` (1 to 10, default 5), `GEMINI_TIMEOUT_MS` (5000 to 120000, default 45000) and
   `GEMINI_DAILY_LIMIT` (0 = no cap).
+- `GEMINI_THINKING_LEVEL` (`minimal`, `low`, `medium` or `high`, default `low`) sets how long a Gemini 3+ model
+  reasons before answering. `GEMINI_TIMEOUT_MS` is the budget for one whole label read, retries included; keep
+  it at 90000 or less, because the browser stops waiting after 100 s and Vercel's proxy after 120 s.
+- To see where the time goes for a particular photo, run
+  `node server/scripts/timeExtraction.js path/to/photo.jpg` (uses the key in `.env`; prints timings and token
+  counts only, never the label text).
 - No internet downloads or cache folders are needed: there is no OCR engine, and Sharp only validates and resizes
   the picture before it is sent to Gemini.
 - Automated tests never call Gemini: its answers are mocked. A real label read needs your key and internet.

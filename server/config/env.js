@@ -1,5 +1,6 @@
 const NODE_ENVS = ['development', 'test', 'production'];
 const SAME_SITE_VALUES = ['lax', 'strict', 'none'];
+const THINKING_LEVELS = ['minimal', 'low', 'medium', 'high'];
 const SECONDS_PER_UNIT = { m: 60, h: 3600, d: 86400 };
 
 export class EnvValidationError extends Error {
@@ -210,6 +211,12 @@ export function parseEnv(source) {
     { name: 'GEMINI_TIMEOUT_MS', min: 5000, max: 120000 },
     issues,
   );
+  // How hard a Gemini 3+ model reasons before answering. Reading a label is transcription, so a low
+  // level is quick; raise it only if it misreads labels. Ignored by models without this setting.
+  const geminiThinkingLevel = (source.GEMINI_THINKING_LEVEL ?? '').trim().toLowerCase() || 'low';
+  if (!THINKING_LEVELS.includes(geminiThinkingLevel)) {
+    issues.push(`GEMINI_THINKING_LEVEL: must be one of ${THINKING_LEVELS.join(', ')}`);
+  }
   const geminiDailyLimit = parseIntegerInRange(source.GEMINI_DAILY_LIMIT, 0, { name: 'GEMINI_DAILY_LIMIT', min: 0, max: 100000 }, issues);
   const geminiApiKey = (source.GEMINI_API_KEY || '').trim() || undefined;
   if (geminiApiKey && !/^[\x21-\x7e]{10,200}$/.test(geminiApiKey)) {
@@ -240,6 +247,7 @@ export function parseEnv(source) {
     geminiApiKey,
     geminiModel,
     geminiTimeoutMs,
+    geminiThinkingLevel,
     geminiDailyLimit,
     email,
     otpSecret,

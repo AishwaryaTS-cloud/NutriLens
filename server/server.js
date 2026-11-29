@@ -45,6 +45,9 @@ const version = readVersion();
 // unavailable (values can be typed in) and explanations fall back to rule-based text.
 const gemini = createGeminiClient({ apiKey: env.geminiApiKey, model: env.geminiModel, timeoutMs: env.geminiTimeoutMs, dailyLimit: env.geminiDailyLimit, logger });
 if (!gemini.isConfigured) logger.warn('GEMINI_API_KEY is not set: label reading is disabled and explanations use rules only');
+// The browser waits at most 100 s for a label to be read and Vercel's proxy 120 s, so a longer server-side
+// budget would be cut off by them before this server could answer with a useful message.
+if (env.geminiTimeoutMs > 90_000) logger.warn('GEMINI_TIMEOUT_MS is above 90000: the browser gives up after 100 s, before the server can report a timeout', { geminiTimeoutMs: env.geminiTimeoutMs });
 
 // Email codes need EMAIL_PROVIDER (+ credentials) and OTP_SECRET; Google sign-in needs GOOGLE_CLIENT_ID.
 // Each is optional: whatever is not configured answers 503 and everything else keeps working.
@@ -58,7 +61,7 @@ if (!googleVerifier) logger.warn('GOOGLE_CLIENT_ID is not set: Google sign-in is
 const userRepository = createUserRepository();
 const profileRepository = createProfileRepository();
 const scanService = createScanService({
-  extractor: ({ buffer, mimeType }) => extractLabel({ client: gemini, buffer, mimeType }),
+  extractor: ({ buffer, mimeType }) => extractLabel({ client: gemini, buffer, mimeType, thinkingLevel: env.geminiThinkingLevel }),
   explainer: ({ analysis, profile }) => explainAnalysis({ client: gemini, analysis, profile, logger }),
   scanRepository: createScanRepository(),
   profileService: createProfileService({ profileRepository, userRepository }),

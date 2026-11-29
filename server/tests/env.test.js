@@ -127,3 +127,22 @@ describe('parseEnv (upload and Gemini settings)', () => {
     assert.doesNotMatch(bad.message, /has spaces/);
   });
 });
+
+describe('parseEnv (GEMINI_THINKING_LEVEL)', () => {
+  it('defaults to low', () => {
+    assert.equal(parseEnv(valid).geminiThinkingLevel, 'low');
+    assert.equal(parseEnv({ ...valid, GEMINI_THINKING_LEVEL: '' }).geminiThinkingLevel, 'low');
+  });
+
+  it('accepts the four levels in any letter case', () => {
+    for (const level of ['minimal', 'low', 'medium', 'high']) {
+      assert.equal(parseEnv({ ...valid, GEMINI_THINKING_LEVEL: level.toUpperCase() }).geminiThinkingLevel, level);
+    }
+  });
+
+  it('rejects anything else', () => {
+    for (const GEMINI_THINKING_LEVEL of ['extreme', 'xhigh', '5', 'off']) {
+      assert.ok(catchError(() => parseEnv({ ...valid, GEMINI_THINKING_LEVEL })) instanceof EnvValidationError, GEMINI_THINKING_LEVEL);
+    }
+  });
+});
