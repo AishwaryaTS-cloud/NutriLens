@@ -13,15 +13,30 @@ import { analyseLabel, extractLabel, fetchScanOptions, saveScan } from '../servi
 const STEPS = ['Upload', 'Reading', 'Review', 'Analysis'];
 const stepIndex = { idle: 0, selected: 0, extracting: 1, failed: 1, review: 2, analysing: 3, results: 3 };
 
+/** True once `afterMs` has passed while mounted: used to explain a slow read instead of leaving a silent spinner. */
+function useSlowHint(afterMs) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), afterMs);
+    return () => clearTimeout(timer);
+  }, [afterMs]);
+  return slow;
+}
+
 function Progress({ state }) {
   const uploading = state.progress < 100;
+  const slow = useSlowHint(25_000);
   return (
     <div className="scan-reading" role="status">
       <figure className="scan-reading__figure"><img src={state.previewUrl} alt="The label image being read" /></figure>
       <div>
         <p className="scan-reading__title"><Icon name="loader" size={22} className="nl-spin" />{uploading ? 'Sending the image…' : 'Reading the label…'}</p>
         <div className="nl-progress" aria-hidden="true"><span style={{ width: `${uploading ? state.progress : 100}%` }} className={uploading ? '' : 'is-indeterminate'} /></div>
-        <p className="nl-field__hint">This usually takes a few seconds. Please keep this page open.</p>
+        <p className="nl-field__hint">
+          {slow
+            ? 'This one is taking longer than usual. Photos with a lot of background take longer to read; a closer, well-lit photo with just the label in frame is quicker. Please keep this page open.'
+            : 'This usually takes a few seconds. Please keep this page open.'}
+        </p>
       </div>
     </div>
   );

@@ -22,6 +22,41 @@ function toGeminiError(err) {
   return new GeminiError('GEMINI_UNAVAILABLE', 'Gemini could not be reached.');
 }
 
+/** Accepted values for the thinking effort of Gemini 3 and later models. */
+export const THINKING_LEVELS = Object.freeze(['minimal', 'low', 'medium', 'high']);
+
+/**
+ * What a model accepts in generationConfig, judged from its id (no network call).
+ *  - Gemini 3 and later ignore `temperature` and will reject it in future generations, so it is only
+ *    sent to older (and unrecognised) models, exactly as before.
+ *  - `thinkingLevel` is the documented thinking control from Gemini 3 on. Older and unrecognised
+ *    models are left untouched. Image-generation, live, speech and robotics variants are skipped.
+ *  - "minimal" is not available on Pro models, Gemini 3.8 or Gemini 4 ("low" is used instead).
+ */
+export function describeModel(model) {
+  const id = String(model ?? '').toLowerCase();
+  const match = /^gemini-(\d+)/.exec(id);
+  const major = match ? Number(match[1]) : 0;
+  return {
+    acceptsTemperature: major < 3,
+    supportsThinkingLevel: major >= 3 && !/image|live|tts|robotics/.test(id),
+    supportsMinimal: !/pro|^gemini-3\.8|^gemini-4/.test(id),
+  };
+}
+
+/** The thinkingLevel to send for this model, or undefined to leave the model's own default. */
+export function resolveThinkingLevel(model, requested) {
+  const level = String(requested ?? '').toLowerCase();
+  if (!THINKING_LEVELS.includes(level)) return undefined;
+  const traits = describeModel(model);
+  if (!traits.supportsThinkingLevel) return undefined;
+  return level === 'minimal' && !traits.supportsMinimal ? 'low' : level;
+}
+
+// A second attempt after a temporary server error is only started when at least this much of the
+// time budget is left, so one request can never run past GEMINI_TIMEOUT_MS in total.
+const MIN_RETRY_MS = 8000;
+
 export function classifyHttpError(status, bodyText) {
   let reason = '';
   try {
@@ -39,9 +74,11 @@ export function classifyHttpError(status, bodyText) {
  * @param {{ apiKey?: string, model: string, timeoutMs?: number, fetchImpl?: typeof fetch,
  *           retryDelayMs?: number, dailyLimit?: number, now?: () => Date, logger?: object }} options
  */
-export function createGeminiClient({ apiKey, model, timeoutMs = 45000, fetchImpl = globalThis.fetch, retryDelayMs = 800, dailyLimit = 0, now = () => new Date(), logger } = {}) {
+export function createGeminiClient({ apiKey, model, timeoutMs = 45000, fetchImpl = globalThis.fetch, retryDelayMs = 800, dailyLimit = 0, now = () => new Date(), clock = Date.now, logger } = {}) {
   let counterDay = '';
   let counter = 0;
+  // Set when a model refuses the thinking setting: later requests then go without it.
+  let thinkingRejected = false;
 
   function countCall() {
     const day = now().toISOString().slice(0, 10);
@@ -55,12 +92,12 @@ export function createGeminiClient({ apiKey, model, timeoutMs = 45000, fetchImpl
     counter += 1;
   }
 
-  async function post(body) {
+  async function post(body, attemptTimeoutMs) {
     const response = await fetchImpl(`${BASE_URL}/${encodeURIComponent(model)}:generateContent`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: AbortSignal.timeout(attemptTimeoutMs),
     });
     const text = await response.text();
     if (!response.ok) throw classifyHttpError(response.status, text);
@@ -74,27 +111,54 @@ export function createGeminiClient({ apiKey, model, timeoutMs = 45000, fetchImpl
      * Sends one generateContent request and returns the parsed JSON object produced by the model.
      * `parts` = Gemini content parts (text and/or inlineData). `schema` = responseSchema.
      */
-    async generateJson({ systemInstruction, parts, schema, temperature = 0, maxOutputTokens = 8192 }) {
+    async generateJson({ systemInstruction, parts, schema, temperature = 0, maxOutputTokens = 8192, thinkingLevel }) {
       if (!apiKey) throw new GeminiError('GEMINI_NOT_CONFIGURED', 'GEMINI_API_KEY is not set.');
       countCall();
+      const startedAt = clock();
+      const timeLeft = () => timeoutMs - (clock() - startedAt);
+      const generationConfig = { maxOutputTokens, responseMimeType: 'application/json', responseSchema: schema };
+      if (describeModel(model).acceptsTemperature) generationConfig.temperature = temperature;
+      const level = thinkingRejected ? undefined : resolveThinkingLevel(model, thinkingLevel);
+      if (level) generationConfig.thinkingConfig = { thinkingLevel: level };
       const body = {
         systemInstruction: { parts: [{ text: systemInstruction }] },
         contents: [{ role: 'user', parts }],
-        generationConfig: { temperature, maxOutputTokens, responseMimeType: 'application/json', responseSchema: schema },
+        generationConfig,
       };
       let text;
       try {
-        try {
-          text = await post(body);
-        } catch (err) {
-          const first = toGeminiError(err);
-          if (first.code !== 'GEMINI_UNAVAILABLE' || first.status === undefined) throw first;
-          await new Promise((resolve) => setTimeout(resolve, retryDelayMs)); // one retry for a temporary server error
-          text = await post(body);
+        let retriedServerError = false;
+        let droppedThinking = false;
+        for (;;) {
+          try {
+            // GEMINI_TIMEOUT_MS is the budget for the whole call, retries included.
+            text = await post(body, Math.max(1000, timeLeft()));
+            // Only now is it certain the thinking setting was the problem (the same request passed without it).
+            if (droppedThinking) {
+              thinkingRejected = true;
+              logger?.warn('gemini does not accept the thinking setting for this model; sending requests without it', { model, thinkingLevel: level });
+            }
+            break;
+          } catch (err) {
+            const failure = toGeminiError(err);
+            // A 400 may mean the model does not know the thinking setting: try once more without it.
+            if (failure.status === 400 && generationConfig.thinkingConfig) {
+              droppedThinking = true;
+              delete generationConfig.thinkingConfig;
+              continue;
+            }
+            // One retry for a temporary server error, only when enough of the time budget remains.
+            if (failure.code === 'GEMINI_UNAVAILABLE' && failure.status !== undefined && !retriedServerError && timeLeft() >= MIN_RETRY_MS) {
+              retriedServerError = true;
+              await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
+              continue;
+            }
+            throw failure;
+          }
         }
       } catch (err) {
         const failure = toGeminiError(err);
-        logger?.warn('gemini request failed', { code: failure.code, status: failure.status });
+        logger?.warn('gemini request failed', { code: failure.code, status: failure.status, ms: clock() - startedAt, thinkingLevel: level ?? null });
         throw failure;
       }
 
@@ -104,6 +168,16 @@ export function createGeminiClient({ apiKey, model, timeoutMs = 45000, fetchImpl
       } catch {
         throw new GeminiError('GEMINI_BAD_RESPONSE', 'Gemini sent a response that could not be read.');
       }
+      // Numbers only (never the image or the answer): lets you see where the time and tokens go.
+      const usage = envelope?.usageMetadata;
+      logger?.info('gemini response', {
+        model,
+        ms: clock() - startedAt,
+        thinkingLevel: level ?? null,
+        promptTokens: usage?.promptTokenCount,
+        thoughtTokens: usage?.thoughtsTokenCount,
+        outputTokens: usage?.candidatesTokenCount,
+      });
       if (envelope?.promptFeedback?.blockReason) throw new GeminiError('GEMINI_BLOCKED', 'Gemini declined to process this image.');
       const candidate = envelope?.candidates?.[0];
       const finish = candidate?.finishReason;
